@@ -117,7 +117,7 @@ def _get_model(args):
 
 
     if args.checkpoint:
-        checkpoint = torch.load(os.path.join(args.log_dir, 'model.pt'), map_location='cpu')
+        checkpoint = torch.load(os.path.join(args.log_dir, 'model.pt'), map_location='cpu', weights_only=False)
 
         from collections import OrderedDict
         new_state_dict = OrderedDict()
@@ -127,7 +127,7 @@ def _get_model(args):
         model.load_state_dict(new_state_dict, strict=False)
         print('Use logdir weights')
     else:
-        model_dict = torch.load(os.path.join(args.log_dir, 'model.pt'))
+        model_dict = torch.load(os.path.join(args.log_dir, 'model.pt'), weights_only=False)
         model.load_state_dict(model_dict['state_dict'])
         print('Use logdir weights')
 
@@ -178,7 +178,7 @@ def _get_loader(args):
 
     
     val_org_ds = data.Dataset(new_val_files, transform=val_org_transform)
-    val_org_loader = data.DataLoader(val_org_ds, batch_size=1, shuffle=False, num_workers=4, sampler=None, pin_memory=True)
+    val_org_loader = data.DataLoader(val_org_ds, batch_size=1, shuffle=False, num_workers=0, sampler=None, pin_memory=True)
 
     post_transforms = Compose([
         Invertd(

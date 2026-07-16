@@ -2,6 +2,7 @@ import numpy as np
 from random import choice
 from .cellular import update_cellular
 import torch
+import torch.nn.functional as F
 from skimage.measure import label, regionprops
 import cv2
 import math
@@ -42,6 +43,19 @@ def grow_tumor(current_state, density_organ_state, kernel_size, steps, all_state
     for i in range(steps+1):
         current_state = update_cellular(current_state, density_organ_state, (kernel_size[0], kernel_size[1], kernel_size[2]), (
             organ_hu_lowerbound, organ_standard_val, outrange_standard_val, threshold), death_flag).clamp(max=(outrange_standard_val + 2))
+        
+        # Hypoxia check: when local tumor density > 60%, trigger apoptosis
+        if i > 3 and i % 3 == 0 and current_state.is_cuda:
+            tumor_mask = ((current_state >= threshold/2) & (current_state < outrange_standard_val)).float()
+            # Convolution with 3x3x3 kernel of ones: each element counts tumor cells in 27-neighborhood
+            local_density = F.conv3d(
+                tumor_mask.view(1, 1, *tumor_mask.shape), 
+                torch.ones(1, 1, 3, 3, 3, device=current_state.device), 
+                padding=1
+            ).view(*tumor_mask.shape)
+            # > 16/27 ≈ 60% tumor cells → hypoxic → apoptosis
+            hypoxic_mask = (local_density > 16) & tumor_mask.bool()
+            current_state[hypoxic_mask] = -1  # trigger death in next iteration
     
     #When tumor larger than 2cm process Death: if tumor surpasses the threshold, it may die.
     death = np.random.randint(0, 2) 
@@ -296,6 +310,25 @@ def map_to_CT_value(img, tumor, texture, density_organ_map, threshold, outrange_
     return map_img
 
 
+def compute_anatomy_field(ct_cropped, mask_cropped, select_organ_region, interval, organ_hu_lowerbound, outrange_standard_val):
+    """
+    Extract anatomy field from cropped CT region.
+    0=normal tissue, 1=duct, 2=vessel
+    """
+    field = np.zeros_like(ct_cropped, dtype=np.int32)
+    organ_region = select_organ_region
+    
+    # Duct: low HU (10-60) tubular structures within organ
+    duct_mask = organ_region & (ct_cropped > 10) & (ct_cropped < 60)
+    field[duct_mask] = 1
+    
+    # Vessel: high HU (>180) contrast-enhanced structures
+    vessel_mask = organ_region & (ct_cropped > 180) & (ct_cropped < outrange_standard_val)
+    field[vessel_mask] = 2
+    
+    return field
+
+
 
 def generate_tumor(img, mask, texture,steps, kernel_size, organ_standard_val, organ_hu_lowerbound, outrange_standard_val, threshold, organ_name, args):
     
@@ -334,6 +367,16 @@ def generate_tumor(img, mask, texture,steps, kernel_size, organ_standard_val, or
     # Quantify the density of the organ
     processed_organ_region, density_organ_map = Quantify(processed_organ_region, organ_hu_lowerbound, organ_standard_val, outrange_standard_val)
 
+    # Compute anatomy field for seed bias and vessel barrier
+    interval = (outrange_standard_val - organ_hu_lowerbound) // 3
+    anatomy_field = compute_anatomy_field(cropped_img, cropped_organ_region, select_organ_region, interval, organ_hu_lowerbound, outrange_standard_val)
+    # Vessel → high density (radial barrier): tumor cannot penetrate large vessel walls
+    vessel_mask = anatomy_field == 2
+    density_organ_map[vessel_mask] = organ_hu_lowerbound + 2 * interval
+    
+    # Duct coordinates for seed bias: PDAC originates from duct epithelium
+    duct_coords = np.argwhere(anatomy_field == 1)
+
     # initialize state maps
     current_state = torch.tensor(
         processed_organ_region, dtype=torch.int32).cuda(args.gpu)
@@ -345,18 +388,24 @@ def generate_tumor(img, mask, texture,steps, kernel_size, organ_standard_val, or
     core_point = []
     while try_time < try_max:
         try_time += 1
-        # select point in organ region
-        matching_indices = np.argwhere(
-            processed_organ_region == organ_standard_val)
-        if matching_indices.size > 0:
-            random_index = np.random.choice(matching_indices.shape[0])
-            start_point = matching_indices[random_index]
-            large = np.random.randint(0,3)
-            idx_x, idx_y, idx_z = start_point
-            core_point.append(start_point)
-            processed_organ_region[idx_x, idx_y, idx_z] = threshold/2  # start point initialize
-            current_state[idx_x, idx_y, idx_z] = threshold/2
-            if large == 0:
+        # select point in organ region, biased toward duct (PDAC origin)
+        if duct_coords.size > 0 and np.random.random() < 0.6:
+            idx = np.random.randint(len(duct_coords))
+            start_point = duct_coords[idx]
+        else:
+            matching_indices = np.argwhere(
+                processed_organ_region == organ_standard_val)
+            if matching_indices.size > 0:
+                random_index = np.random.choice(matching_indices.shape[0])
+                start_point = matching_indices[random_index]
+            else:
+                continue
+        # start_point is now set from either duct or random path
+        idx_x, idx_y, idx_z = start_point
+        core_point.append(start_point)
+        processed_organ_region[idx_x, idx_y, idx_z] = threshold/2
+        current_state[idx_x, idx_y, idx_z] = threshold/2
+        if np.random.randint(0,3) == 0:
                 num_expend = np.random.randint(3,10)
 
                 for i in range(num_expend):

@@ -1,5 +1,6 @@
 from typing import Hashable, Mapping, Dict
 import random
+import os
 from monai.config import KeysCollection
 from monai.config.type_definitions import NdarrayOrTensor
 from monai.transforms.transform import MapTransform, RandomizableTransform
@@ -32,15 +33,29 @@ class TumorSysthesis(RandomizableTransform, MapTransform):
         self.threshold = 10  # threshold
         
         
-        self.textures = []
         sigma_as = [3, 6, 9, 12, 15]
         sigma_bs = [4, 7]
-        predefined_texture_shape = (500, 500, 500)
-        for sigma_a in sigma_as:
-            for sigma_b in sigma_bs:
-                texture = get_predefined_texture(predefined_texture_shape, sigma_a, sigma_b)
-                self.textures.append(texture)
-        print("All predefined texture have generated.")
+        expected_count = len(sigma_as) * len(sigma_bs)
+        self.textures = []
+        # Try loading cached textures
+        cache_dir = os.path.join(os.path.dirname(__file__), "texture_cache")
+        if os.path.isdir(cache_dir):
+            for fname in sorted(os.listdir(cache_dir)):
+                if fname.endswith('.npy'):
+                    t = np.load(os.path.join(cache_dir, fname))
+                    self.textures.append(t)
+            if len(self.textures) == expected_count:
+                print("Loaded textures from cache:", cache_dir)
+            else:
+                self.textures = []
+                print("Cache incomplete, need to generate textures...")
+        if not self.textures:
+            predefined_texture_shape = (256, 256, 256)
+            for sigma_a in sigma_as:
+                for sigma_b in sigma_bs:
+                    texture = get_predefined_texture(predefined_texture_shape, sigma_a, sigma_b)
+                    self.textures.append(texture)
+            print("All predefined texture have generated.")
 
 
 
