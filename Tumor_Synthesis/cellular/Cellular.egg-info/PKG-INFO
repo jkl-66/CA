@@ -3,3 +3,5 @@ Name: Cellular
 Version: 0.1
 Summary: Cellular
 License: MIT License
+Requires-Dist: numpy
+Requires-Dist: torch

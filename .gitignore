@@ -21,3 +21,12 @@ test/__pycache__/
 .idea/
 *.nii.gz
 *.json
+
+# Generated outputs (not for repo — HPC regenerates)
+output_*/
+*.nii.gz
+*.pyd
+*.json
+figure_gallery/
+Figure/*.png
+Figure/*.gif

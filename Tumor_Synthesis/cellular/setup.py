@@ -8,10 +8,18 @@ import torch
 from setuptools import find_packages, setup
 from torch.utils.cpp_extension import CUDA_HOME, CppExtension, CUDAExtension, BuildExtension
 
-extra_compile_args = {"cxx": ["-std=c++17"]}
+import sys
+
+extra_compile_args = {"cxx": []}
 define_macros = []
 
-CUDA_HOME = '/usr/local/cuda'
+# Windows MSVC 用 /std:c++17, Linux GCC/Clang 用 -std=c++17
+if sys.platform == "win32":
+    extra_compile_args["cxx"].append("/std:c++17")
+else:
+    extra_compile_args["cxx"].append("-std=c++17")
+
+CUDA_HOME = os.environ.get("CUDA_PATH", '/usr/local/cuda')
 
 force_cuda = os.getenv("FORCE_CUDA", "0") == "1"
 if (torch.cuda.is_available() and CUDA_HOME is not None) or force_cuda:
@@ -23,6 +31,7 @@ if (torch.cuda.is_available() and CUDA_HOME is not None) or force_cuda:
         "-D__CUDA_NO_HALF_OPERATORS__",
         "-D__CUDA_NO_HALF_CONVERSIONS__",
         "-D__CUDA_NO_HALF2_OPERATORS__",
+        "-allow-unsupported-compiler",
     ]
     nvcc_flags_env = os.getenv("NVCC_FLAGS", "")
     if nvcc_flags_env != "":
@@ -53,7 +62,16 @@ ext_modules = [
     include_dirs=[extensions_dir],
     define_macros=define_macros,
     extra_compile_args=extra_compile_args
-    )
+    ),
+    extension('Cellular._interaction', [
+        os.path.join(extensions_dir, 'ext_interaction.cpp'),
+        os.path.join(extensions_dir, 'interaction.cu'),
+        os.path.join(extensions_dir, 'interaction_kernel.cu'),
+    ],
+    include_dirs=[extensions_dir],
+    define_macros=define_macros,
+    extra_compile_args=extra_compile_args
+    ),
 ]
 
 INSTALL_REQUIREMENTS = ['numpy', 'torch', ]

@@ -1,6 +1,9 @@
 import numpy as np
 from random import choice
-from .cellular import update_cellular
+try:
+    from .cellular import update_cellular
+except ImportError:
+    from cellular.cellular import update_cellular
 import torch
 import torch.nn.functional as F
 from skimage.measure import label, regionprops
@@ -322,8 +325,9 @@ def compute_anatomy_field(ct_cropped, mask_cropped, select_organ_region, interva
     duct_mask = organ_region & (ct_cropped > 10) & (ct_cropped < 60)
     field[duct_mask] = 1
     
-    # Vessel: high HU (>180) contrast-enhanced structures
-    vessel_mask = organ_region & (ct_cropped > 180) & (ct_cropped < outrange_standard_val)
+    # Vessel: high HU (>180) contrast-enhanced structures.
+    # Note: upper bound must be > 180 (was 160 -> empty set, dead code).
+    vessel_mask = organ_region & (ct_cropped > 180) & (ct_cropped < 2000)
     field[vessel_mask] = 2
     
     return field
