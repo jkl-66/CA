@@ -20,14 +20,11 @@ def load_case(fname):
     """加载 MSD 病例：返回 img (float32, HU), mask (int), spacing。"""
     img = nib.load(os.path.join(DATA, 'imagesTr', fname))
     lbl = nib.load(os.path.join(DATA, 'labelsTr', fname))
-    i = np.asarray(img.get_fdata(), dtype=np.float32)
+    # dataobj 已应用 slope/intercept（MSD 的 scl_slope 字段是 NaN，
+    # 直接用 dataobj 原始值即 HU）
+    i = np.asarray(img.dataobj, dtype=np.float32)
     m = np.asarray(lbl.get_fdata(), dtype=np.int32)
     sp = img.header.get_zooms()[:3]
-    # MSD CT 是 uint16 有 slope/intercept → 转 HU
-    hdr = img.header
-    slope = float(hdr['scl_slope']) if 'scl_slope' in hdr and hdr['scl_slope'] else 1.0
-    inter = float(hdr['scl_inter']) if 'scl_inter' in hdr and hdr['scl_inter'] else 0.0
-    i = i * slope + inter
     return i, m, sp
 
 
@@ -37,9 +34,11 @@ def run_one(fname, seed=42, steps=80):
     if (mask == 1).sum() < 100 or (mask == 2).sum() < 50:
         return None
     # 原版流程假设 HU∈[0,160]（P2C 预处理）：胰腺 HU 归一化
+    # 输出偏移到 [20,160] 保证低密度肿瘤区均值为正（map_to_CT_value
+    # 的 uniform(tumor_region_mean, 2*mean) 需要正均值）
     pan_hu = img[np.isin(mask, [1, 2])]
     lo, hi = np.percentile(pan_hu, [2, 98])
-    img_norm = np.clip((img - lo) / max(hi - lo, 1e-6) * 160, 0, 160)
+    img_norm = np.clip((img - lo) / max(hi - lo, 1e-6) * 140 + 20, 0, 160)
     img_norm[np.isin(mask, [1, 2]) == False] = 160
 
     import gen_region_v2 as G
@@ -70,7 +69,7 @@ def run_one(fname, seed=42, steps=80):
     dd = int((rm == 4).sum())
     peri = int((rm == 6).sum())
     return dict(fname=fname, tumor_vox=n, eq_diam_mm=round(eq_diam, 1),
-                spacing=[round(s, 3) for s in sp],
+                spacing=[float(s) for s in sp],
                 atrophy_appearance_vox=atr, duct_vox=dd, peritumoral_vox=peri,
                 seed=seed, steps=steps)
 
@@ -98,7 +97,7 @@ def main():
         except Exception as e:
             print(f"  {f}: ERROR {e}")
     with open(os.path.join(OUT, 'multicase_stats.json'), 'w') as fo:
-        json.dump(results, fo, indent=1)
+        json.dump(results, fo, indent=1, default=str)
     # 汇总
     if results:
         ds = [r['eq_diam_mm'] for r in results]
