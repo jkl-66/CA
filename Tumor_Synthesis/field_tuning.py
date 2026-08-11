@@ -18,27 +18,25 @@ from scipy.ndimage import gaussian_filter, distance_transform_edt
 
 
 def add_infiltrative_boundary(R_img, pancreas_mask, tumor_init=None,
-                              amp=0.15, sigma=1.0, seed=0):
-    """边界浸润扰动：在胰腺边界带加空间高频小扰动（模拟浸润性不规则边界）。
+                              amp=0.20, sigma=1.0, seed=0):
+    """浸润前沿扰动：在胰腺内加空间起伏（模拟浸润性不规则边界）。
 
-    desmoplasia 使 PDAC 呈"不规则低密度区"而非清晰结节（Hepatogastroenterology
-    1996: 平扫仅45%可见肿块）——边界应是起伏的浸润前沿，不是光滑球面。
+    修正（第二轮调优）：扰动作用于**整个胰腺内**而非仅边界带——浸润性
+    生长是肿瘤边缘的毛糙指状突起（desmoplasia 抹平为不规则低密度区），
+    肿瘤在生长中沿阻力场的空间起伏处形成不规则前沿。
+
+    文献：ill-defined irregular margin 指向 PDAC（137例 p=0.01,
+    Pol J Radiol 2024）；真实小肿瘤 surface_irr=0.38±0.03 vs 我们 0.26。
     """
     rng = np.random.default_rng(seed)
-    # 胰腺边界带（SDF < 3 vox）
-    d_in = distance_transform_edt(~pancreas_mask)
-    boundary_band = (d_in <= 3) & pancreas_mask
-    if not boundary_band.any():
-        return R_img
-    # 平滑高频噪声（空间尺度 ~1-2 vox 的起伏）
+    # 平滑高频噪声（空间尺度 ~1-2 vox 的起伏），作用于整个胰腺内
     noise = rng.normal(0, 1, R_img.shape).astype(np.float32)
     noise = gaussian_filter(noise, sigma=sigma)
     # 归一化到 [-1, 1]
     noise = noise / (np.abs(noise).max() + 1e-6)
     R_img = R_img.copy()
-    R_img[boundary_band] += amp * noise[boundary_band]
-    # 边界带内 clamp 到合理范围
-    R_img[boundary_band] = np.clip(R_img[boundary_band], 0.05, 0.95)
+    R_img[pancreas_mask] += amp * noise[pancreas_mask]
+    R_img[pancreas_mask] = np.clip(R_img[pancreas_mask], 0.05, 0.95)
     return R_img
 
 
@@ -69,7 +67,7 @@ def add_ductal_axial_bias(R_img, pancreas_mask, duct_mask, upstream_dir,
 
 
 def tune_pdac_fields(R_img, excluded, pancreas_mask, duct_mask,
-                     upstream_dir, boundary_amp=0.35, axial_along=-0.30,
+                     upstream_dir, boundary_amp=0.20, axial_along=-0.30,
                      axial_perp=0.05, seed=0):
     """总入口：按文献形态学先验调优阻力场。返回 (R_img, excluded, tuning 记录)。"""
     tuning = {}
