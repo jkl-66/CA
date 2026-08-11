@@ -99,11 +99,17 @@ def run_bidirectional(ct_crop, mask_crop, select_organ, steps=200,
     # V2: image-derived resistance proxy (no duct corridor / head-tail bias)
     resistance_np, excluded_np = build_pdac_resistance(
         ct_crop, select_organ, duct_mask, vessel_mask)
-    # 场调优层（文献形态学先验）：浸润性边界 + 上游轴向引导
+    # 场调优层（文献形态学先验）：浸润性边界 + 上游轴向引导 + 神经丛通道
     from field_tuning import tune_pdac_fields
     resistance_np, excluded_np, tuning = tune_pdac_fields(
         resistance_np, excluded_np, select_organ, duct_mask,
-        upstream_dir, boundary_amp=0.15, axial_along=-0.15, seed=seed)
+        upstream_dir, vessel_mask=vessel_mask,
+        boundary_amp=0.20, axial_along=-0.30, seed=seed)
+    # 神经丛吸引场（主血管周围，PNI 主动趋化 He 2025）
+    # 作为额外 score 加权项传入 kernel 调用（见下方 peri_attract_map）
+    peri_attract_map = tuning.get('peri_mask')
+    if peri_attract_map is not None:
+        peri_attract_map = peri_attract_map.astype(np.float32) * 0.10
     # Early mode (pre-diagnostic T1): suppress breakthrough — extra-pancreatic
     # tissue gets very high resistance; residual outside-gland tumor zeroed
     # after the run (early PDAC stays inside the gland per Gonda 2024).

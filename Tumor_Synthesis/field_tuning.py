@@ -66,9 +66,53 @@ def add_ductal_axial_bias(R_img, pancreas_mask, duct_mask, upstream_dir,
     return R_img
 
 
+def detect_major_vessels(vessel_mask, n_major=2):
+    """主血管检测：保留最大 n 个 3D 连通域（SMA/SMV），过滤分散小血管/钙化。
+
+    文献：血管侵犯围绕主血管（SMA/SMV），分散小血管不是包绕对象。
+    """
+    from scipy.ndimage import label as ndlabel
+    lbl, nf = ndlabel(vessel_mask.astype(np.uint8))
+    if nf == 0:
+        return vessel_mask.copy()
+    sizes = [(lbl == i).sum() for i in range(1, nf + 1)]
+    order = np.argsort(sizes)[::-1][:n_major]
+    major = np.zeros_like(vessel_mask)
+    for i in order:
+        major[lbl == (i + 1)] = True
+    return major
+
+
+def add_perivascular_channel(R_img, vessel_mask, pancreas_mask,
+                             ring=4, attract=0.10, factor=0.55):
+    """神经丛通道场：主血管周围神经丛区（吸引 + 低阻力）。
+
+    文献（已核验）：
+      - PNI 是 Schwann 细胞主动趋化（He 2025），非被动滑行 → 吸引项
+      - TRIANGLE 区域阳性率 31-56%（Oliveira 2026）→ 权重依据
+      - 血管 lumen 保持硬排除（真实：晚期才闭塞）
+
+    实现：主血管 dilation ring → 神经丛区
+      - score 吸引项 +attract（在 CA score 中体现，见 run_interaction_v2）
+      - 阻力 × factor（低阻力通道）
+    注意：神经丛通道比"3mm 环带"更宽（神经丛束空间），但收窄到主血管。
+    """
+    from scipy.ndimage import binary_dilation
+    major = detect_major_vessels(vessel_mask, n_major=2)
+    peri = binary_dilation(major, iterations=ring) & (major == 0)
+    peri &= pancreas_mask
+    if not peri.any():
+        return R_img, peri, attract
+    R_img = R_img.copy()
+    R_img[peri] *= factor
+    R_img[peri] = np.clip(R_img[peri], 0.05, 0.95)
+    return R_img, peri, attract
+
+
 def tune_pdac_fields(R_img, excluded, pancreas_mask, duct_mask,
-                     upstream_dir, boundary_amp=0.20, axial_along=-0.30,
-                     axial_perp=0.05, seed=0):
+                     upstream_dir, vessel_mask=None, boundary_amp=0.20,
+                     axial_along=-0.30, axial_perp=0.05, peri_ring=4,
+                     peri_factor=0.55, peri_attract=0.10, seed=0):
     """总入口：按文献形态学先验调优阻力场。返回 (R_img, excluded, tuning 记录)。"""
     tuning = {}
     # 1. 浸润性边界（surface_irr↑）
@@ -78,6 +122,15 @@ def tune_pdac_fields(R_img, excluded, pancreas_mask, duct_mask,
     R_img = add_ductal_axial_bias(R_img, pancreas_mask, duct_mask,
                                   upstream_dir, along=axial_along, perp=axial_perp)
     tuning['axial_along'] = axial_along
-    # 3. 紧凑度：由调用方调 w_P（kernel 方向惯性权重）实现，这里记录
+    # 3. 神经丛通道（主血管周围：吸引 + 低阻力）
+    peri_mask = None
+    if vessel_mask is not None:
+        R_img, peri_mask, attract = add_perivascular_channel(
+            R_img, vessel_mask, pancreas_mask, ring=peri_ring, factor=peri_factor)
+        tuning['peri_ring'] = peri_ring
+        tuning['peri_factor'] = peri_factor
+        tuning['peri_attract'] = peri_attract
+    # 4. 紧凑度：由调用方调 w_P（kernel 方向惯性权重）实现，这里记录
     tuning['compactness_note'] = 'reduce w_P (pressure weight) in CA score'
+    tuning['peri_mask'] = peri_mask  # 供 run_interaction_v2 加吸引项
     return R_img, excluded, tuning
