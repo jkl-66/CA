@@ -50,7 +50,7 @@ BASE_PARAMS = {
     'threshold': 10,
     'organ_standard_val': 0,
     'outrange_standard_val': 160,
-    # unit-consistent weights on normalized fields (T fixed at 1.0)
+    # 紧凑度：降低方向惯性权重（desmoplasia 实性硬结 → 减少分叶）
     'lambda_press': 0.5,
     'lambda_inv': 0.3,
     'lambda_boundary': 0.5,
@@ -91,9 +91,19 @@ def run_bidirectional(ct_crop, mask_crop, select_organ, steps=200,
     anatomy = compute_anatomy_field(ct_crop, mask_crop, select_organ, 20, 100, 160)
     duct_mask = anatomy == 1
     vessel_mask = anatomy == 2
+    # 上游方向：胰头在 x 大端时上游 = 朝 x 小（TCIA/MSD 一致）
+    from sklearn.decomposition import PCA as _PCA
+    _pan = np.argwhere(select_organ)
+    _v = _PCA(n_components=3).fit(_pan).components_[0]
+    upstream_dir = -_v if not head_at_low_axis else _v
     # V2: image-derived resistance proxy (no duct corridor / head-tail bias)
     resistance_np, excluded_np = build_pdac_resistance(
         ct_crop, select_organ, duct_mask, vessel_mask)
+    # 场调优层（文献形态学先验）：浸润性边界 + 上游轴向引导
+    from field_tuning import tune_pdac_fields
+    resistance_np, excluded_np, tuning = tune_pdac_fields(
+        resistance_np, excluded_np, select_organ, duct_mask,
+        upstream_dir, boundary_amp=0.15, axial_along=-0.15, seed=seed)
     # Early mode (pre-diagnostic T1): suppress breakthrough — extra-pancreatic
     # tissue gets very high resistance; residual outside-gland tumor zeroed
     # after the run (early PDAC stays inside the gland per Gonda 2024).
